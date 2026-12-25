@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SpicyLyricsAA" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF090C0A</item>
+        <item name="android:navigationBarColor">#FF090C0A</item>
+        <item name="android:windowBackground">#FF090C0A</item>
+    </style>
+
+    <style name="Theme.SpicyLyricsAA.Fullscreen" parent="Theme.SpicyLyricsAA">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

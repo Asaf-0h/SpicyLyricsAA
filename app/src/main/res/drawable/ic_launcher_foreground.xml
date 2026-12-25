@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top dim lyric bar -->
+    <path
+        android:fillColor="#66FFFFFF"
+        android:pathData="M28,33 L62,33 A3,3 0 0 1 62,39 L28,39 A3,3 0 0 1 28,33 Z" />
+    <!-- Active bright lyric bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M28,47 L78,47 A4,4 0 0 1 78,55 L28,55 A4,4 0 0 1 28,47 Z" />
+    <!-- Accent word highlight -->
+    <path
+        android:fillColor="#FF1ED760"
+        android:pathData="M28,47 L53,47 A4,4 0 0 1 53,55 L28,55 A4,4 0 0 1 28,47 Z" />
+    <!-- Bottom dim lyric bar -->
+    <path
+        android:fillColor="#55FFFFFF"
+        android:pathData="M28,63 L68,63 A3,3 0 0 1 68,69 L28,69 A3,3 0 0 1 28,63 Z" />
+    <!-- Liquid Glass mini capsule -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:strokeColor="#88FFFFFF"
+        android:strokeWidth="1.2"
+        android:pathData="M30,76 L78,76 A4,4 0 0 1 78,84 L30,84 A4,4 0 0 1 30,76 Z" />
+</vector>

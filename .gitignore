@@ -1,0 +1,28 @@
+# Build & Gradle artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+.cxx/
+captures/
+*.apk
+*.aab
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local configuration & signing secrets
+local.properties
+keystore.properties
+keystore/
+*.jks
+*.keystore
+google-services.json
+
+# Temporary media & archive files
+*.7z
+*.zip
+*.mp4
