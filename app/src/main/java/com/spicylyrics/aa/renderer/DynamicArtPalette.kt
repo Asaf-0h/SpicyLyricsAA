@@ -1,7 +1,13 @@
 package com.spicylyrics.aa.renderer
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Shader
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 
@@ -76,27 +82,92 @@ object DynamicArtProcessor {
     }
 
     /**
-     * Builds the floating album card bitmap at any blur radius (0 = crisp sharp, 1..32 = StackBlur).
-     * Runs in ~1-2ms on Galaxy S24 using cached StackBlur division tables and in-place blur!
+     * Builds the floating album card bitmap at any blur radius (0 = crisp sharp, 1..32 = StackBlur)
+     * and optional rectangular/square outline edge fade (0.0f = crisp edges, 1.0f = deep feather along all 4 sides).
      */
-    fun buildAlbumCardBitmap(art: Bitmap?, blurRadius: Int): Bitmap? {
+    fun buildAlbumCardBitmap(art: Bitmap?, blurRadius: Int, edgeFade: Float = 0f): Bitmap? {
         if (art == null || art.isRecycled || art.width <= 0 || art.height <= 0) return null
         val r = blurRadius.coerceIn(0, 32)
-        if (r == 0) {
+        val fade = edgeFade.coerceIn(0f, 1f)
+        val result: Bitmap = if (r == 0) {
             val target = 320
-            return if (art.width > target || art.height > target) {
+            val base = if (art.width > target || art.height > target) {
                 Bitmap.createScaledBitmap(art, target, target, true)
             } else {
-                art.copy(Bitmap.Config.ARGB_8888, false)
+                art.copy(Bitmap.Config.ARGB_8888, fade > 0.01f)
             }
+            if (fade > 0.01f && !base.isMutable) {
+                val mutable = base.copy(Bitmap.Config.ARGB_8888, true)
+                if (base !== art) base.recycle()
+                mutable
+            } else {
+                base
+            }
+        } else {
+            val dim = if (r >= 20) 160 else 220
+            val scaled = Bitmap.createScaledBitmap(art, dim, dim, true)
+            val blurred = StackBlur.blur(scaled, radius = r, inPlace = (scaled !== art))
+            if (scaled !== art && scaled !== blurred) {
+                scaled.recycle()
+            }
+            blurred
         }
-        val dim = if (r >= 20) 160 else 220
-        val scaled = Bitmap.createScaledBitmap(art, dim, dim, true)
-        val blurred = StackBlur.blur(scaled, radius = r, inPlace = (scaled !== art))
-        if (scaled !== art && scaled !== blurred) {
-            scaled.recycle()
+
+        if (fade > 0.01f) {
+            applySquareOutlineEdgeFade(result, fade)
         }
-        return blurred
+        return result
+    }
+
+    /**
+     * Applies a smooth edge feather strictly following the SQUARE outline of the album art
+     * (2 fast horizontal + vertical LinearGradient DST_IN passes ONCE offscreen — zero per-frame cost!).
+     * Straight edges stay straight and melt smoothly into the ambient backdrop, while corners soften naturally.
+     */
+    private fun applySquareOutlineEdgeFade(bitmap: Bitmap, fadeAmount: Float) {
+        if (bitmap.isRecycled || !bitmap.isMutable || bitmap.width <= 4 || bitmap.height <= 4) return
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        // Edge fade fraction along each side: 0.0 -> 0%, 1.0 -> 44% inward from every straight edge
+        val f = (fadeAmount.coerceIn(0f, 1f) * 0.44f).coerceIn(0.01f, 0.45f)
+
+        val colors = intArrayOf(
+            Color.argb(0, 255, 255, 255),
+            Color.argb(38, 255, 255, 255),
+            Color.argb(128, 255, 255, 255),
+            Color.argb(224, 255, 255, 255),
+            Color.argb(255, 255, 255, 255),
+            Color.argb(255, 255, 255, 255),
+            Color.argb(224, 255, 255, 255),
+            Color.argb(128, 255, 255, 255),
+            Color.argb(38, 255, 255, 255),
+            Color.argb(0, 255, 255, 255)
+        )
+        val positions = floatArrayOf(
+            0f,
+            f * 0.25f,
+            f * 0.55f,
+            f * 0.82f,
+            f,
+            1f - f,
+            1f - f * 0.82f,
+            1f - f * 0.55f,
+            1f - f * 0.25f,
+            1f
+        )
+
+        val canvas = Canvas(bitmap)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+
+        // Pass 1: Horizontal left & right straight edge feather
+        maskPaint.shader = LinearGradient(0f, 0f, w, 0f, colors, positions, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, maskPaint)
+
+        // Pass 2: Vertical top & bottom straight edge feather
+        maskPaint.shader = LinearGradient(0f, 0f, 0f, h, colors, positions, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, maskPaint)
     }
 
     private fun boostAccentForDarkGlass(color: Int): Int {

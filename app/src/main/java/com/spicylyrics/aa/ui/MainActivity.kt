@@ -435,6 +435,15 @@ private fun LiveCalibrationTab(
                     )
 
                     CalibrationSlider(
+                        label = "פייד בקצוות התמונה",
+                        valueText = if ((settings.albumCardEdgeFade * 100).roundToInt() == 0) "ללא (0%)" else "${(settings.albumCardEdgeFade * 100).roundToInt()}%",
+                        value = settings.albumCardEdgeFade,
+                        range = 0f..1f,
+                        onValueChange = { v -> app.settingsRepository.previewCalibration(settings) { copy(albumCardEdgeFade = v) } },
+                        onValueChangeFinished = { app.settingsRepository.commitLiveCalibration() }
+                    )
+
+                    CalibrationSlider(
                         label = "שקיפות התמונה",
                         valueText = "${(settings.albumCardOpacity * 100).roundToInt()}%",
                         value = settings.albumCardOpacity,

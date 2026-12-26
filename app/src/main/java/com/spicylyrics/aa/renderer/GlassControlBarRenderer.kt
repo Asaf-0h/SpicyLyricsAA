@@ -8,6 +8,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -89,6 +90,12 @@ class GlassControlBarRenderer {
     private var cachedShellHasBmp: Boolean = false
     private var cachedShellPad: Float = 0f
 
+    // Offscreen cached Liquid Glass Play/Pause orb (baked ONCE per radius + accentColor)
+    private var cachedPlayOrbBitmap: Bitmap? = null
+    private var cachedPlayOrbRadiusInt: Int = -1
+    private var cachedPlayOrbAccent: Int = Int.MIN_VALUE
+    private var cachedPlayOrbPad: Float = 0f
+
     // Cached strings & measured widths (avoids TextUtils.ellipsize, measureText & String.format every frame)
     private var cachedRawTitle: String = ""
     private var cachedRawArtist: String = ""
@@ -107,10 +114,9 @@ class GlassControlBarRenderer {
 
     private val shellBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val ambientShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val contactShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val backdropBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        // Slight saturation boost on the refracted glass backdrop for authentic Apple Liquid Glass glow
-        val cm = ColorMatrix().apply { setSaturation(1.35f) }
+        // Gentle saturation vibrancy so album hues breathe softly through the translucent glass
+        val cm = ColorMatrix().apply { setSaturation(1.45f) }
         colorFilter = ColorMatrixColorFilter(cm)
     }
     private val glassFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -119,8 +125,18 @@ class GlassControlBarRenderer {
     private val outerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+
+    // Reusable paints for offscreen Liquid Glass Play/Pause Orb bake + glass scrubber thumb
+    private val orbHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val orbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+    }
+    private val orbClipPath = Path()
+    private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.15f
     }
 
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -129,12 +145,12 @@ class GlassControlBarRenderer {
     }
 
     private val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(196, 226, 232, 228)
+        color = Color.argb(184, 238, 242, 240)
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
     private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(235, 240, 244, 242)
+        color = Color.argb(218, 244, 248, 246)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
@@ -176,6 +192,10 @@ class GlassControlBarRenderer {
         cachedShellW = -1
         cachedShellH = -1
         cachedShellArtHash = Int.MIN_VALUE
+        cachedPlayOrbBitmap?.recycle()
+        cachedPlayOrbBitmap = null
+        cachedPlayOrbRadiusInt = -1
+        cachedPlayOrbAccent = Int.MIN_VALUE
         cachedZones = null
     }
 
@@ -348,134 +368,215 @@ class GlassControlBarRenderer {
             return
         }
 
-        val pad = (barH * 0.38f).coerceIn(20f, 40f)
+        val pad = (barH * 0.36f).coerceIn(18f, 36f)
         val bmpW = (bw + pad * 2f).toInt().coerceAtLeast(1)
         val bmpH = (bh + pad * 2f).toInt().coerceAtLeast(1)
 
-        val newBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-        val c = Canvas(newBmp)
+        val existing = cachedShellBitmap
+        val targetBmp = if (existing != null && !existing.isRecycled && existing.isMutable &&
+            existing.width == bmpW && existing.height == bmpH
+        ) {
+            existing.eraseColor(Color.TRANSPARENT)
+            existing
+        } else {
+            existing?.recycle()
+            Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        }
+        val c = Canvas(targetBmp)
 
         localBarRect.set(pad, pad, pad + bw, pad + bh)
         val radius = bh * 0.5f
         localClipPath.reset()
         localClipPath.addRoundRect(localBarRect, radius, radius, Path.Direction.CW)
 
-        // 1. Dual-stage elevation shadow (wide soft ambient + tighter grounded contact shadow)
-        ambientShadowPaint.color = Color.argb(82, 0, 0, 0)
-        ambientShadowPaint.setShadowLayer(bh * 0.30f, 0f, bh * 0.11f, Color.argb(145, 0, 0, 0))
+        // 1. Single airy ambient shadow (no heavy dark contact ring)
+        ambientShadowPaint.color = Color.argb(36, 0, 0, 0)
+        ambientShadowPaint.setShadowLayer(bh * 0.28f, 0f, bh * 0.09f, Color.argb(86, 0, 0, 0))
         c.drawRoundRect(localBarRect, radius, radius, ambientShadowPaint)
 
-        contactShadowPaint.color = Color.argb(65, 0, 0, 0)
-        contactShadowPaint.setShadowLayer(bh * 0.09f, 0f, bh * 0.03f, Color.argb(120, 0, 0, 0))
-        c.drawRoundRect(localBarRect, radius, radius, contactShadowPaint)
-
-        // 2. Clipped frosted-crystal interior
+        // 2. Clipped breathable Apple Liquid Glass interior (translucent vibrancy)
         c.save()
         c.clipPath(localClipPath)
 
-        // Refracted luminous album backdrop bleeding softly through the crystal pill
+        // Soft refracted album hues bleeding gently through the crystal surface
         if (hasBmp) {
             val bmp = ambientBitmap!!
-            srcRect.set(0, (bmp.height * 0.68f).toInt(), bmp.width, bmp.height)
-            backdropBitmapPaint.alpha = 152
+            srcRect.set(0, (bmp.height * 0.66f).toInt(), bmp.width, bmp.height)
+            backdropBitmapPaint.alpha = 108
             c.drawBitmap(bmp, srcRect, localBarRect, backdropBitmapPaint)
         }
 
-        // Apple Liquid Glass translucent smoked-crystal tint
+        // Translucent smoked-glass vibrancy wash (lets real backdrop colors shine through!)
         glassFillPaint.shader = LinearGradient(
             localBarRect.left, localBarRect.top, localBarRect.left, localBarRect.bottom,
             intArrayOf(
-                Color.argb(118, 46, 54, 50),
-                Color.argb(156, 18, 22, 20),
-                Color.argb(184, 10, 13, 12)
+                Color.argb(44, 255, 255, 255),
+                Color.argb(64, 20, 24, 24),
+                Color.argb(94, 12, 16, 16)
             ),
-            floatArrayOf(0f, 0.48f, 1f),
+            floatArrayOf(0f, 0.44f, 1f),
             Shader.TileMode.CLAMP
         )
         c.drawRect(localBarRect, glassFillPaint)
 
-        // Upper curved meniscus specular highlight (Liquid Glass signature top reflection)
+        // Delicate top inner sheen (Liquid Glass upper meniscus glow)
         topSheenPaint.shader = LinearGradient(
-            localBarRect.left, localBarRect.top, localBarRect.left, localBarRect.top + bh * 0.42f,
+            localBarRect.left, localBarRect.top, localBarRect.left, localBarRect.top + bh * 0.38f,
             intArrayOf(
-                Color.argb(66, 255, 255, 255),
-                Color.argb(20, 255, 255, 255),
+                Color.argb(48, 255, 255, 255),
+                Color.argb(12, 255, 255, 255),
                 Color.argb(0, 255, 255, 255)
             ),
-            floatArrayOf(0f, 0.42f, 1f),
+            floatArrayOf(0f, 0.45f, 1f),
             Shader.TileMode.CLAMP
         )
         tmpRect.set(
-            localBarRect.left + radius * 0.16f,
-            localBarRect.top + 1.2f,
-            localBarRect.right - radius * 0.16f,
-            localBarRect.top + bh * 0.42f
+            localBarRect.left + radius * 0.14f,
+            localBarRect.top + 0.8f,
+            localBarRect.right - radius * 0.14f,
+            localBarRect.top + bh * 0.38f
         )
-        c.drawRoundRect(tmpRect, radius * 0.42f, radius * 0.42f, topSheenPaint)
+        c.drawRoundRect(tmpRect, radius * 0.40f, radius * 0.40f, topSheenPaint)
 
-        // Subtle bottom caustic bounce reflection along the inside lower lip
+        // Whisper-light bottom caustic reflection
         bottomCausticPaint.shader = LinearGradient(
-            localBarRect.left, localBarRect.bottom - bh * 0.24f, localBarRect.left, localBarRect.bottom,
+            localBarRect.left, localBarRect.bottom - bh * 0.20f, localBarRect.left, localBarRect.bottom,
             intArrayOf(
                 Color.argb(0, 255, 255, 255),
-                Color.argb(24, 235, 245, 242)
+                Color.argb(18, 240, 248, 246)
             ),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
         tmpRect.set(
-            localBarRect.left + radius * 0.22f,
-            localBarRect.bottom - bh * 0.24f,
-            localBarRect.right - radius * 0.22f,
-            localBarRect.bottom - 1.5f
+            localBarRect.left + radius * 0.20f,
+            localBarRect.bottom - bh * 0.20f,
+            localBarRect.right - radius * 0.20f,
+            localBarRect.bottom - 1.0f
         )
-        c.drawRoundRect(tmpRect, radius * 0.3f, radius * 0.3f, bottomCausticPaint)
-
-        // Subtle inner bevel hairline
-        val bevelInset = (bh * 0.024f).coerceIn(1.5f, 2.6f)
-        localInnerRimRect.set(
-            localBarRect.left + bevelInset,
-            localBarRect.top + bevelInset,
-            localBarRect.right - bevelInset,
-            localBarRect.bottom - bevelInset
-        )
-        innerRimPaint.strokeWidth = 0.9f
-        innerRimPaint.shader = LinearGradient(
-            localInnerRimRect.left, localInnerRimRect.top, localInnerRimRect.left, localInnerRimRect.bottom,
-            intArrayOf(
-                Color.argb(45, 255, 255, 255),
-                Color.argb(8, 255, 255, 255),
-                Color.argb(22, 255, 255, 255)
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        c.drawRoundRect(localInnerRimRect, radius - bevelInset, radius - bevelInset, innerRimPaint)
+        c.drawRoundRect(tmpRect, radius * 0.30f, radius * 0.30f, bottomCausticPaint)
 
         c.restore()
 
-        // 3. Crisp angular specular outer glass rim (bright top-left catchlight -> soft sides -> bottom glow)
-        outerBorderPaint.strokeWidth = (bh * 0.018f).coerceIn(1.25f, 2.1f)
+        // 3. Single thin (~1dp) graded Specular Rim: bright top (~34%) -> whisper sides (~7%) -> subtle bottom (~15%)
+        outerBorderPaint.strokeWidth = (bh * 0.014f).coerceIn(1.0f, 1.45f)
         outerBorderPaint.shader = LinearGradient(
-            localBarRect.left, localBarRect.top, localBarRect.left + bw * 0.18f, localBarRect.bottom,
+            localBarRect.left, localBarRect.top, localBarRect.left, localBarRect.bottom,
             intArrayOf(
-                Color.argb(168, 255, 255, 255),
-                Color.argb(56, 255, 255, 255),
-                Color.argb(38, 255, 255, 255),
-                Color.argb(96, 255, 255, 255)
+                Color.argb(86, 255, 255, 255),
+                Color.argb(24, 255, 255, 255),
+                Color.argb(16, 255, 255, 255),
+                Color.argb(38, 255, 255, 255)
             ),
-            floatArrayOf(0f, 0.36f, 0.72f, 1f),
+            floatArrayOf(0f, 0.28f, 0.65f, 1f),
             Shader.TileMode.CLAMP
         )
         c.drawRoundRect(localBarRect, radius, radius, outerBorderPaint)
 
-        cachedShellBitmap?.recycle()
-        cachedShellBitmap = newBmp
+        cachedShellBitmap = targetBmp
         cachedShellPad = pad
         cachedShellW = bw
         cachedShellH = bh
         cachedShellArtHash = artHash
         cachedShellHasBmp = hasBmp
+    }
+
+    /**
+     * Pre-bakes Option B ("Clear Glass + Luminous Accent Rim") Play/Pause Orb ONCE per
+     * (playRadius, accentColor): almost-clear translucent glass with a whisper album tint
+     * and a crisp glowing accent-tinted specular ring (VisionOS / Apple Music aesthetic).
+     */
+    private fun ensurePlayOrbBaked(playRadius: Float, accentColor: Int) {
+        val rInt = (playRadius * 10f).toInt().coerceAtLeast(10)
+        if (rInt == cachedPlayOrbRadiusInt &&
+            accentColor == cachedPlayOrbAccent &&
+            cachedPlayOrbBitmap != null &&
+            !cachedPlayOrbBitmap!!.isRecycled
+        ) {
+            return
+        }
+
+        val pad = (playRadius * 0.40f).coerceAtLeast(8f)
+        val dim = ((playRadius + pad) * 2f).toInt().coerceAtLeast(4)
+        val existing = cachedPlayOrbBitmap
+        val targetBmp = if (existing != null && !existing.isRecycled && existing.isMutable &&
+            existing.width == dim && existing.height == dim
+        ) {
+            existing.eraseColor(Color.TRANSPARENT)
+            existing
+        } else {
+            existing?.recycle()
+            Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888)
+        }
+
+        val c = Canvas(targetBmp)
+        val cx = dim * 0.5f
+        val cy = dim * 0.5f
+
+        // 1. Tight, refined accent whisper halo around the specular ring
+        orbHaloPaint.shader = RadialGradient(
+            cx, cy, playRadius * 1.24f,
+            intArrayOf(
+                withAlpha(accentColor, 0),
+                withAlpha(accentColor, 34),
+                withAlpha(accentColor, 0)
+            ),
+            floatArrayOf(0.68f, 0.86f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, playRadius * 1.24f, orbHaloPaint)
+
+        // 2. Almost-clear translucent glass body (frosty white top -> whisper album tint below)
+        orbBodyPaint.shader = LinearGradient(
+            cx, cy - playRadius, cx, cy + playRadius,
+            intArrayOf(
+                Color.argb(44, 255, 255, 255),
+                withAlpha(accentColor, 34),
+                withAlpha(accentColor, 62)
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, playRadius, orbBodyPaint)
+
+        // 3. Delicate upper meniscus specular sheen clipped inside the orb
+        orbClipPath.reset()
+        orbClipPath.addCircle(cx, cy, playRadius, Path.Direction.CW)
+        c.save()
+        c.clipPath(orbClipPath)
+        orbSheenPaint.shader = LinearGradient(
+            cx, cy - playRadius, cx, cy - playRadius * 0.14f,
+            intArrayOf(
+                Color.argb(72, 255, 255, 255),
+                Color.argb(14, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        tmpRect.set(cx - playRadius * 0.74f, cy - playRadius + 0.8f, cx + playRadius * 0.74f, cy - playRadius * 0.12f)
+        c.drawOval(tmpRect, orbSheenPaint)
+        c.restore()
+
+        // 4. Luminous accent-colored specular ring (Option B signature VisionOS rim)
+        val topRimColor = blendWithWhite(accentColor, 0.56f)
+        orbRimPaint.strokeWidth = (playRadius * 0.068f).coerceIn(1.35f, 2.0f)
+        orbRimPaint.shader = LinearGradient(
+            cx, cy - playRadius, cx, cy + playRadius,
+            intArrayOf(
+                withAlpha(topRimColor, 218),
+                withAlpha(accentColor, 180),
+                withAlpha(accentColor, 128)
+            ),
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, playRadius - orbRimPaint.strokeWidth * 0.5f, orbRimPaint)
+
+        cachedPlayOrbBitmap = targetBmp
+        cachedPlayOrbRadiusInt = rInt
+        cachedPlayOrbAccent = accentColor
+        cachedPlayOrbPad = dim * 0.5f
     }
 
     private fun drawTrackInfo(
@@ -547,16 +648,18 @@ class GlassControlBarRenderer {
         nextHit.set(zones.nextX - hitHalf, barTop, zones.nextX + hitHalf, barBottom)
         repeatHit.set(zones.repeatX - hitHalf, barTop, zones.repeatX + hitHalf, barBottom)
 
-        // 1. Play triangle path
-        val pr = playRadius * 0.46f
+        // 1. Play triangle path (soft SF-Symbols rounded vertices)
+        val pr = playRadius * 0.45f
         val offset = pr * 0.14f
-        playPath.reset()
-        playPath.moveTo(zones.playX - pr * 0.65f + offset, centerY - pr)
-        playPath.lineTo(zones.playX + pr * 0.95f + offset, centerY)
-        playPath.lineTo(zones.playX - pr * 0.65f + offset, centerY + pr)
-        playPath.close()
+        buildRoundedTrianglePath(
+            path = playPath,
+            x1 = zones.playX - pr * 0.62f + offset, y1 = centerY - pr * 0.96f,
+            x2 = zones.playX + pr * 0.94f + offset, y2 = centerY,
+            x3 = zones.playX - pr * 0.62f + offset, y3 = centerY + pr * 0.96f,
+            cornerFrac = 0.16f
+        )
 
-        // 2. Skip Previous / Next triangle paths
+        // 2. Skip Previous / Next triangle paths (soft rounded vertices)
         buildSkipTrianglePath(prevSkipPath, zones.prevX, centerY, r, isNext = false)
         buildSkipTrianglePath(nextSkipPath, zones.nextX, centerY, r, isNext = true)
 
@@ -609,10 +712,38 @@ class GlassControlBarRenderer {
 
     private fun buildSkipTrianglePath(path: Path, cx: Float, cy: Float, r: Float, isNext: Boolean) {
         val dir = if (isNext) 1f else -1f
+        buildRoundedTrianglePath(
+            path = path,
+            x1 = cx - dir * r * 0.82f, y1 = cy - r * 0.80f,
+            x2 = cx + dir * r * 0.54f, y2 = cy,
+            x3 = cx - dir * r * 0.82f, y3 = cy + r * 0.80f,
+            cornerFrac = 0.14f
+        )
+    }
+
+    private fun buildRoundedTrianglePath(
+        path: Path,
+        x1: Float, y1: Float,
+        x2: Float, y2: Float,
+        x3: Float, y3: Float,
+        cornerFrac: Float
+    ) {
         path.reset()
-        path.moveTo(cx - dir * r * 0.85f, cy - r * 0.85f)
-        path.lineTo(cx + dir * r * 0.55f, cy)
-        path.lineTo(cx - dir * r * 0.85f, cy + r * 0.85f)
+        val f = cornerFrac.coerceIn(0.05f, 0.25f)
+        val p12x = lerp(x1, x2, f); val p12y = lerp(y1, y2, f)
+        val p21x = lerp(x2, x1, f); val p21y = lerp(y2, y1, f)
+        val p23x = lerp(x2, x3, f); val p23y = lerp(y2, y3, f)
+        val p32x = lerp(x3, x2, f); val p32y = lerp(y3, y2, f)
+        val p31x = lerp(x3, x1, f); val p31y = lerp(y3, y1, f)
+        val p13x = lerp(x1, x3, f); val p13y = lerp(y1, y3, f)
+
+        path.moveTo(p12x, p12y)
+        path.lineTo(p21x, p21y)
+        path.quadTo(x2, y2, p23x, p23y)
+        path.lineTo(p32x, p32y)
+        path.quadTo(x3, y3, p31x, p31y)
+        path.lineTo(p13x, p13y)
+        path.quadTo(x1, y1, p12x, p12y)
         path.close()
     }
 
@@ -658,23 +789,25 @@ class GlassControlBarRenderer {
 
         // 1. Standard Vector Shuffle Icon + active indicator dot
         drawPressFeedback("shuffle", shuffleX)
-        val shuffleColor = if (track.shuffleEnabled) accentColor else Color.argb(190, 235, 240, 238)
+        val shuffleColor = if (track.shuffleEnabled) accentColor else Color.argb(174, 240, 244, 242)
         drawShuffleIcon(canvas, shuffleX, centerY, iconR, shuffleColor, track.shuffleEnabled)
 
         // 2. Previous icon (|<)
         drawPressFeedback("prev", prevX)
-        drawSkipIcon(canvas, prevSkipPath, prevX, centerY, iconR, isNext = false, Color.WHITE)
+        drawSkipIcon(canvas, prevSkipPath, prevX, centerY, iconR, isNext = false, Color.argb(242, 255, 255, 255))
 
-        // 3. Play / Pause circular accent button with soft halo
+        // 3. Option B: Clear Glass + Luminous Accent Rim Play/Pause Orb (pre-baked offscreen)
         drawPressFeedback("play", playX)
-        haloPaint.color = withAlpha(accentColor, 56)
-        canvas.drawCircle(playX, centerY, playRadius * 1.24f, haloPaint)
-        playCirclePaint.color = accentColor
-        canvas.drawCircle(playX, centerY, playRadius, playCirclePaint)
+        ensurePlayOrbBaked(playRadius, accentColor)
+        cachedPlayOrbBitmap?.let { orb ->
+            if (!orb.isRecycled) {
+                canvas.drawBitmap(orb, playX - cachedPlayOrbPad, centerY - cachedPlayOrbPad, shellBlitPaint)
+            }
+        }
 
-        val glyphColor = if (isLightColor(accentColor)) Color.rgb(12, 16, 14) else Color.rgb(10, 14, 12)
+        val glyphColor = Color.argb(252, 255, 255, 255)
         if (track.isPlaying) {
-            drawPauseGlyph(canvas, playX, centerY, playRadius * 0.44f, glyphColor)
+            drawPauseGlyph(canvas, playX, centerY, playRadius * 0.42f, glyphColor)
         } else {
             iconFillPaint.color = glyphColor
             canvas.drawPath(playPath, iconFillPaint)
@@ -682,11 +815,11 @@ class GlassControlBarRenderer {
 
         // 4. Next icon (>|)
         drawPressFeedback("next", nextX)
-        drawSkipIcon(canvas, nextSkipPath, nextX, centerY, iconR, isNext = true, Color.WHITE)
+        drawSkipIcon(canvas, nextSkipPath, nextX, centerY, iconR, isNext = true, Color.argb(242, 255, 255, 255))
 
         // 5. Standard Vector Repeat / Loop Icon (with '1' for Repeat One + active dot)
         drawPressFeedback("repeat", repeatX)
-        val repeatColor = if (track.repeatMode > 0) accentColor else Color.argb(190, 235, 240, 238)
+        val repeatColor = if (track.repeatMode > 0) accentColor else Color.argb(174, 240, 244, 242)
         drawRepeatIcon(canvas, repeatX, centerY, iconR, repeatColor, track.repeatMode)
     }
 
@@ -750,9 +883,10 @@ class GlassControlBarRenderer {
         val barCount = (waveW / 6.2f).toInt().coerceIn(10, 64)
         val bars = WaveformGenerator.barsForTrack(track.trackKey.ifEmpty { "default" }, barCount)
         val slotW = waveW / barCount
-        val strokeW = (slotW * 0.54f).coerceIn(2.0f, 4.4f)
+        val strokeW = (slotW * 0.42f).coerceIn(1.6f, 3.2f)
         val barCorner = strokeW * 0.5f
-        val dimColor = withAlpha(accentColor, 72)
+        val playedColor = blendWithWhite(accentColor, 0.14f)
+        val unplayedColor = Color.argb(64, 255, 255, 255) // Clean white ~25%
 
         for (i in 0 until barCount) {
             val frac = i.toFloat() / (barCount - 1).coerceAtLeast(1)
@@ -764,21 +898,24 @@ class GlassControlBarRenderer {
                 isPlaying = track.isPlaying,
                 timeSec = timeSec
             )
-            val halfH = (maxWaveHalfH * hNorm).coerceAtLeast(2.4f)
+            val halfH = (maxWaveHalfH * hNorm).coerceAtLeast(2.2f)
             val cx = waveLeft + slotW * (i + 0.5f)
             val isActive = frac <= progress
 
-            wavePaint.color = if (isActive) accentColor else dimColor
+            wavePaint.color = if (isActive) playedColor else unplayedColor
             tmpRect.set(cx - strokeW * 0.5f, centerY - halfH, cx + strokeW * 0.5f, centerY + halfH)
             canvas.drawRoundRect(tmpRect, barCorner, barCorner, wavePaint)
         }
 
+        // Delicate Liquid Glass scrubber thumb at current playback position
         val headX = waveLeft + waveW * progress
-        val headRadius = (barHeight * 0.068f).coerceIn(4.2f, 7.2f)
-        haloPaint.color = withAlpha(accentColor, 88)
-        canvas.drawCircle(headX, centerY, headRadius * 1.75f, haloPaint)
-        playCirclePaint.color = accentColor
+        val headRadius = (barHeight * 0.064f).coerceIn(4.0f, 6.8f)
+        haloPaint.color = withAlpha(accentColor, 72)
+        canvas.drawCircle(headX, centerY, headRadius * 1.80f, haloPaint)
+        playCirclePaint.color = Color.argb(232, 255, 255, 255)
         canvas.drawCircle(headX, centerY, headRadius, playCirclePaint)
+        thumbRimPaint.color = Color.argb(175, 255, 255, 255)
+        canvas.drawCircle(headX, centerY, headRadius, thumbRimPaint)
     }
 
     fun handleTap(x: Float, y: Float, track: NowPlayingState, nowRealtimeMs: Long): BarInteraction {
@@ -851,7 +988,7 @@ class GlassControlBarRenderer {
         color: Int,
         active: Boolean
     ) {
-        val sw = (r * 0.19f).coerceIn(1.7f, 2.8f)
+        val sw = (r * 0.175f).coerceIn(1.6f, 2.5f)
         iconStrokePaint.color = color
         iconStrokePaint.strokeWidth = sw
         iconFillPaint.color = color
@@ -861,7 +998,7 @@ class GlassControlBarRenderer {
         canvas.drawPath(shuffleArrowsPath, iconFillPaint)
 
         if (active) {
-            canvas.drawCircle(cx, cy + r * 1.18f, (r * 0.16f).coerceIn(1.8f, 2.8f), iconFillPaint)
+            canvas.drawCircle(cx, cy + r * 1.18f, (r * 0.15f).coerceIn(1.7f, 2.6f), iconFillPaint)
         }
     }
 
@@ -876,7 +1013,7 @@ class GlassControlBarRenderer {
         color: Int,
         repeatMode: Int
     ) {
-        val sw = (r * 0.19f).coerceIn(1.7f, 2.8f)
+        val sw = (r * 0.175f).coerceIn(1.6f, 2.5f)
         iconStrokePaint.color = color
         iconStrokePaint.strokeWidth = sw
         iconFillPaint.color = color
@@ -894,7 +1031,7 @@ class GlassControlBarRenderer {
         }
 
         if (repeatMode > 0) {
-            canvas.drawCircle(cx, cy + r * 1.18f, (r * 0.16f).coerceIn(1.8f, 2.8f), iconFillPaint)
+            canvas.drawCircle(cx, cy + r * 1.18f, (r * 0.15f).coerceIn(1.7f, 2.6f), iconFillPaint)
         }
     }
 
@@ -907,8 +1044,16 @@ class GlassControlBarRenderer {
     private fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
-    private fun isLightColor(color: Int): Boolean {
+    private fun blendWithWhite(color: Int, amount: Float): Int {
+        val t = amount.coerceIn(0f, 1f)
+        val r = (Color.red(color) + (255 - Color.red(color)) * t).toInt().coerceIn(0, 255)
+        val g = (Color.green(color) + (255 - Color.green(color)) * t).toInt().coerceIn(0, 255)
+        val b = (Color.blue(color) + (255 - Color.blue(color)) * t).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun isVeryLightColor(color: Int): Boolean {
         val lum = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)
-        return lum > 155
+        return lum > 212
     }
 }

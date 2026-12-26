@@ -47,6 +47,7 @@ data class AppSettings(
     val lineSpacingScale: Float = 1.0f,
     val albumCardSize: Float = 0.72f,
     val albumCardBlur: Int = 10,
+    val albumCardEdgeFade: Float = 0.35f,
     val albumCardOpacity: Float = 0.68f,
     val albumCardPosX: Float = 0.52f,
     val albumCardPosY: Float = 0.46f,
@@ -73,6 +74,7 @@ class SettingsRepository(private val context: Context) {
         val LINE_SPACING_SCALE = floatPreferencesKey("line_spacing_scale")
         val ALBUM_CARD_SIZE = floatPreferencesKey("album_card_size")
         val ALBUM_CARD_BLUR = intPreferencesKey("album_card_blur")
+        val ALBUM_CARD_EDGE_FADE = floatPreferencesKey("album_card_edge_fade")
         val ALBUM_CARD_OPACITY = floatPreferencesKey("album_card_opacity")
         val ALBUM_CARD_POS_X = floatPreferencesKey("album_card_pos_x")
         val ALBUM_CARD_POS_Y = floatPreferencesKey("album_card_pos_y")
@@ -102,6 +104,7 @@ class SettingsRepository(private val context: Context) {
             lineSpacingScale = prefs[Keys.LINE_SPACING_SCALE] ?: 1.0f,
             albumCardSize = prefs[Keys.ALBUM_CARD_SIZE] ?: 0.72f,
             albumCardBlur = prefs[Keys.ALBUM_CARD_BLUR] ?: 10,
+            albumCardEdgeFade = prefs[Keys.ALBUM_CARD_EDGE_FADE] ?: 0.35f,
             albumCardOpacity = prefs[Keys.ALBUM_CARD_OPACITY] ?: 0.68f,
             albumCardPosX = prefs[Keys.ALBUM_CARD_POS_X] ?: 0.52f,
             albumCardPosY = prefs[Keys.ALBUM_CARD_POS_Y] ?: 0.46f,
@@ -127,6 +130,7 @@ class SettingsRepository(private val context: Context) {
                 lineSpacingScale = live.lineSpacingScale,
                 albumCardSize = live.albumCardSize,
                 albumCardBlur = live.albumCardBlur,
+                albumCardEdgeFade = live.albumCardEdgeFade,
                 albumCardOpacity = live.albumCardOpacity,
                 albumCardPosX = live.albumCardPosX,
                 albumCardPosY = live.albumCardPosY,
@@ -148,6 +152,7 @@ class SettingsRepository(private val context: Context) {
                 lineSpacingScale = it.lineSpacingScale.coerceIn(0.65f, 1.60f),
                 albumCardSize = it.albumCardSize.coerceIn(0.25f, 1.05f),
                 albumCardBlur = it.albumCardBlur.coerceIn(0, 32),
+                albumCardEdgeFade = it.albumCardEdgeFade.coerceIn(0f, 1f),
                 albumCardOpacity = it.albumCardOpacity.coerceIn(0.0f, 1.0f),
                 albumCardPosX = it.albumCardPosX.coerceIn(0.15f, 0.85f),
                 albumCardPosY = it.albumCardPosY.coerceIn(0.18f, 0.75f),
@@ -177,6 +182,7 @@ class SettingsRepository(private val context: Context) {
             it[Keys.LINE_SPACING_SCALE] = snapshot.lineSpacingScale
             it[Keys.ALBUM_CARD_SIZE] = snapshot.albumCardSize
             it[Keys.ALBUM_CARD_BLUR] = snapshot.albumCardBlur
+            it[Keys.ALBUM_CARD_EDGE_FADE] = snapshot.albumCardEdgeFade
             it[Keys.ALBUM_CARD_OPACITY] = snapshot.albumCardOpacity
             it[Keys.ALBUM_CARD_POS_X] = snapshot.albumCardPosX
             it[Keys.ALBUM_CARD_POS_Y] = snapshot.albumCardPosY
@@ -236,6 +242,10 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.ALBUM_CARD_BLUR] = blurRadius.coerceIn(0, 32) }
     }
 
+    suspend fun updateAlbumCardEdgeFade(edgeFade: Float) {
+        context.dataStore.edit { it[Keys.ALBUM_CARD_EDGE_FADE] = edgeFade.coerceIn(0f, 1f) }
+    }
+
     suspend fun updateAlbumCardOpacity(opacity: Float) {
         context.dataStore.edit { it[Keys.ALBUM_CARD_OPACITY] = opacity.coerceIn(0.0f, 1.0f) }
     }
@@ -261,6 +271,7 @@ class SettingsRepository(private val context: Context) {
             it[Keys.LINE_SPACING_SCALE] = defaults.lineSpacingScale
             it[Keys.ALBUM_CARD_SIZE] = defaults.albumCardSize
             it[Keys.ALBUM_CARD_BLUR] = defaults.albumCardBlur
+            it[Keys.ALBUM_CARD_EDGE_FADE] = defaults.albumCardEdgeFade
             it[Keys.ALBUM_CARD_OPACITY] = defaults.albumCardOpacity
             it[Keys.ALBUM_CARD_POS_X] = defaults.albumCardPosX
             it[Keys.ALBUM_CARD_POS_Y] = defaults.albumCardPosY

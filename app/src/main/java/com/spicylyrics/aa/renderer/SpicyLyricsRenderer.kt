@@ -80,9 +80,13 @@ class SpicyLyricsRenderer {
     @Volatile
     private var activeCardBlurRadius: Int = -1
     @Volatile
+    private var activeCardEdgeFadeQ: Int = -1
+    @Volatile
     private var processingCardArtHash: Int = Int.MIN_VALUE
     @Volatile
     private var processingCardBlurRadius: Int = -1
+    @Volatile
+    private var processingCardEdgeFadeQ: Int = -1
     private var cardBlurJob: Job? = null
 
     @Volatile
@@ -105,6 +109,7 @@ class SpicyLyricsRenderer {
     private var cachedBgCardMode: Int = -1
     private var cachedBgCardHash: Int = Int.MIN_VALUE
     private var cachedBgCardBlur: Int = -1
+    private var cachedBgCardFadeQ: Int = -1
     private var cachedBgShowCard: Boolean = false
     private var cachedBgSizeQ: Int = -1
     private var cachedBgOpQ: Int = -1
@@ -221,8 +226,10 @@ class SpicyLyricsRenderer {
         activeCardBitmap = null
         activeCardArtHash = Int.MIN_VALUE
         activeCardBlurRadius = -1
+        activeCardEdgeFadeQ = -1
         processingCardArtHash = Int.MIN_VALUE
         processingCardBlurRadius = -1
+        processingCardEdgeFadeQ = -1
 
         sharpCardBitmap = null
         sharpCardArtHash = Int.MIN_VALUE
@@ -320,8 +327,13 @@ class SpicyLyricsRenderer {
 
         val needSharpCard = shouldFocusSharpArt || noLyricsFocusProgress > 0.001f
 
-        // Kick off async Palette + blurred card (+ lazy sharp card ONLY when needed!)
-        val isArtworkPending = ensureArtworkProcessed(track, settings.albumCardBlur, needSharpCard)
+        // Kick off async Palette + blurred/faded card (+ lazy sharp card ONLY when needed!)
+        val isArtworkPending = ensureArtworkProcessed(
+            track = track,
+            cardBlurRadius = settings.albumCardBlur,
+            cardEdgeFade = settings.albumCardEdgeFade,
+            needSharpCard = needSharpCard
+        )
 
         val theme = currentTheme
         val accentColor = when (settings.accentMode) {
@@ -532,10 +544,12 @@ class SpicyLyricsRenderer {
     private fun ensureArtworkProcessed(
         track: NowPlayingState,
         cardBlurRadius: Int,
+        cardEdgeFade: Float,
         needSharpCard: Boolean
     ): Boolean {
         val desiredHash = if (track.albumArt != null) track.albumArtHash else 0
         val artSnapshot = track.albumArt
+        val desiredFadeQ = (cardEdgeFade.coerceIn(0f, 1f) * 100f).toInt()
         var pending = false
 
         if (desiredHash != currentTheme.artHash) {
@@ -548,16 +562,29 @@ class SpicyLyricsRenderer {
             }
         }
 
-        if (desiredHash != activeCardArtHash || cardBlurRadius != activeCardBlurRadius) {
+        if (desiredHash != activeCardArtHash ||
+            cardBlurRadius != activeCardBlurRadius ||
+            desiredFadeQ != activeCardEdgeFadeQ
+        ) {
             pending = true
-            if (desiredHash != processingCardArtHash || cardBlurRadius != processingCardBlurRadius) {
+            if (desiredHash != processingCardArtHash ||
+                cardBlurRadius != processingCardBlurRadius ||
+                desiredFadeQ != processingCardEdgeFadeQ
+            ) {
                 processingCardArtHash = desiredHash
                 processingCardBlurRadius = cardBlurRadius
+                processingCardEdgeFadeQ = desiredFadeQ
+                val fadeSnapshot = desiredFadeQ / 100f
                 cardBlurJob?.cancel()
                 cardBlurJob = artScope.launch {
-                    activeCardBitmap = DynamicArtProcessor.buildAlbumCardBitmap(artSnapshot, cardBlurRadius)
+                    activeCardBitmap = DynamicArtProcessor.buildAlbumCardBitmap(
+                        art = artSnapshot,
+                        blurRadius = cardBlurRadius,
+                        edgeFade = fadeSnapshot
+                    )
                     activeCardArtHash = desiredHash
                     activeCardBlurRadius = cardBlurRadius
+                    activeCardEdgeFadeQ = desiredFadeQ
                 }
             }
         }
@@ -570,7 +597,11 @@ class SpicyLyricsRenderer {
                     processingSharpArtHash = desiredHash
                     sharpCardJob?.cancel()
                     sharpCardJob = artScope.launch {
-                        sharpCardBitmap = DynamicArtProcessor.buildAlbumCardBitmap(artSnapshot, blurRadius = 0)
+                        sharpCardBitmap = DynamicArtProcessor.buildAlbumCardBitmap(
+                            art = artSnapshot,
+                            blurRadius = 0,
+                            edgeFade = 0f
+                        )
                         sharpCardArtHash = desiredHash
                     }
                 }
@@ -612,6 +643,7 @@ class SpicyLyricsRenderer {
             else -> Int.MIN_VALUE
         }
         val cardBlurForKey = if (cardMode == CARD_MODE_BLURRED) activeCardBlurRadius else 0
+        val cardFadeForKey = if (cardMode == CARD_MODE_BLURRED) activeCardEdgeFadeQ else 0
 
         if (width == cachedBgW &&
             height == cachedBgH &&
@@ -622,6 +654,7 @@ class SpicyLyricsRenderer {
             cardMode == cachedBgCardMode &&
             cardHashForKey == cachedBgCardHash &&
             cardBlurForKey == cachedBgCardBlur &&
+            cardFadeForKey == cachedBgCardFadeQ &&
             settings.showCenterAlbumCard == cachedBgShowCard &&
             sizeQ == cachedBgSizeQ &&
             opQ == cachedBgOpQ &&
@@ -688,17 +721,23 @@ class SpicyLyricsRenderer {
             val cx = safe.left + safe.width() * settings.albumCardPosX.coerceIn(0.15f, 0.85f)
             val cy = lyricsBounds.top + lyricsBounds.height() * settings.albumCardPosY.coerceIn(0.18f, 0.75f)
             val half = cardSize * 0.5f
-            val corner = cardSize * 0.07f
 
             bakeCardRect.set(cx - half, cy - half, cx + half, cy + half)
-            bakeCardClipPath.reset()
-            bakeCardClipPath.addRoundRect(bakeCardRect, corner, corner, Path.Direction.CW)
-
-            c.save()
-            c.clipPath(bakeCardClipPath)
             bakeCardPaint.alpha = (settings.albumCardOpacity.coerceIn(0f, 1f) * 255).toInt()
-            c.drawBitmap(blurredBmp, null, bakeCardRect, bakeCardPaint)
-            c.restore()
+
+            if (activeCardEdgeFadeQ > 1) {
+                // Square-outline edge fade is already baked into blurredBmp -> zero clipPath seam!
+                c.drawBitmap(blurredBmp, null, bakeCardRect, bakeCardPaint)
+            } else {
+                // Edge fade = 0% -> clean crisp rounded corners
+                val corner = cardSize * 0.07f
+                bakeCardClipPath.reset()
+                bakeCardClipPath.addRoundRect(bakeCardRect, corner, corner, Path.Direction.CW)
+                c.save()
+                c.clipPath(bakeCardClipPath)
+                c.drawBitmap(blurredBmp, null, bakeCardRect, bakeCardPaint)
+                c.restore()
+            }
         }
 
         bakeVignettePaint.shader = RadialGradient(
@@ -753,6 +792,7 @@ class SpicyLyricsRenderer {
         cachedBgCardMode = cardMode
         cachedBgCardHash = cardHashForKey
         cachedBgCardBlur = cardBlurForKey
+        cachedBgCardFadeQ = cardFadeForKey
         cachedBgShowCard = settings.showCenterAlbumCard
         cachedBgSizeQ = sizeQ
         cachedBgOpQ = opQ
@@ -823,27 +863,36 @@ class SpicyLyricsRenderer {
         val corner = cardSize * 0.075f
 
         floatCardRect.set(cx - half, cy - half, cx + half, cy + half)
-        floatCardClipPath.reset()
-        floatCardClipPath.addRoundRect(floatCardRect, corner, corner, Path.Direction.CW)
-
-        canvas.save()
-        canvas.clipPath(floatCardClipPath)
 
         val normalOpacity = if (settings.showCenterAlbumCard) settings.albumCardOpacity.coerceIn(0f, 1f) else 0f
         if (blurredBmp != null && !blurredBmp.isRecycled && eased < 0.99f) {
             val blurAlpha = ((1f - eased) * normalOpacity * 255f).toInt().coerceIn(0, 255)
             if (blurAlpha > 0) {
                 blitPaint.alpha = blurAlpha
-                canvas.drawBitmap(blurredBmp, null, floatCardRect, blitPaint)
+                if (activeCardEdgeFadeQ > 1) {
+                    // Draw square-feathered blurred art unclipped so it dissolves smoothly into sharp hero card
+                    canvas.drawBitmap(blurredBmp, null, floatCardRect, blitPaint)
+                } else {
+                    floatCardClipPath.reset()
+                    floatCardClipPath.addRoundRect(floatCardRect, corner, corner, Path.Direction.CW)
+                    canvas.save()
+                    canvas.clipPath(floatCardClipPath)
+                    canvas.drawBitmap(blurredBmp, null, floatCardRect, blitPaint)
+                    canvas.restore()
+                }
             }
         }
         if (sharpBmp != null && !sharpBmp.isRecycled && eased > 0.01f) {
             val sharpAlpha = (eased * 255f).toInt().coerceIn(0, 255)
+            floatCardClipPath.reset()
+            floatCardClipPath.addRoundRect(floatCardRect, corner, corner, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(floatCardClipPath)
             blitPaint.alpha = sharpAlpha
             canvas.drawBitmap(sharpBmp, null, floatCardRect, blitPaint)
+            canvas.restore()
         }
         blitPaint.alpha = 255
-        canvas.restore()
     }
 
     private fun drawLyricsLayer(
